@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>WING 配送組み換え(transport HUB)</title>
+<title>配送組み換え(transport HUB)</title>
 <style>
 :root{--bg:#0b1220;--panel:#111a2e;--panel2:#16223a;--line:#2a3a5c;--text:#e6edf7;--muted:#8fa3c4;--accent:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--bad:#ef4444;}
 *{box-sizing:border-box}
@@ -75,13 +75,13 @@ table.tl tr.late td{color:#fca5a5}
 </div></div>
 
 <header>
-  <h1>🔀 WING 配送組み換え(transport HUB)</h1>
+  <h1>🔀配送組み換え(transport HUB)</h1>
   <div class="bar">
     <button class="btn pri" id="btnAll" onclick="recalcAll()">全件再計算</button>
     <button class="btn ok" onclick="returnToSimulator()">元アプリへ戻す</button>
     <button class="btn" onclick="addCourse()">＋ コース追加</button>
-    <button class="btn" onclick="exportJson()">JSON出力</button>
-    <label class="btn" style="cursor:pointer">JSON読込<input type="file" accept=".json" style="display:none" onchange="importJsonFile(event)"></label>
+    <button class="btn" onclick="exportJson()">出力</button>
+    <label class="btn" style="cursor:pointer">読込<input type="file" accept=".json" style="display:none" onchange="importJsonFile(event)"></label>
     <button class="btn" onclick="reloadFromSimulator()">元アプリのデータを再読込</button>
     <span id="stats" style="display:flex;gap:6px;flex-wrap:wrap"></span>
   </div>

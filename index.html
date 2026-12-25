@@ -39,6 +39,11 @@ body.moving .moving-banner{display:block}
 .thead b{color:var(--text)}
 .hwy{width:20px;height:20px;border:2px solid #64748b;border-radius:4px;cursor:pointer;flex:none}
 .hwy.auto{border-style:dashed}
+.leg{display:flex;align-items:center;gap:4px;font-size:10px;color:var(--muted);cursor:pointer;border-radius:4px;padding:1px 0;white-space:nowrap}
+.leg:hover{background:#1e3a5f;color:#fff}
+.leg i{width:12px;height:12px;border:2px solid #64748b;border-radius:3px;flex:none;box-sizing:border-box}
+.leg.auto i{border-style:dashed}
+.leg.fixed{cursor:default}.leg.fixed:hover{background:none;color:var(--muted)}
 .slots{display:flex;gap:5px;align-items:stretch}
 .chip{width:124px;border:1px solid #3b5385;border-radius:7px;background:#162540;padding:4px 6px;cursor:pointer;display:flex;flex-direction:column;gap:1px}
 .chip:hover{border-color:var(--accent)}
@@ -87,7 +92,7 @@ table.tl tr.late td{color:#fca5a5}
   </div>
   <div class="legend" style="margin-top:6px">
     高速:<span><i class="sq" style="background:#ef4444"></i>往復</span><span><i class="sq" style="background:#facc15"></i>行きのみ</span><span><i class="sq" style="background:#22c55e"></i>帰りのみ</span><span><i class="sq" style="background:#fff"></i>使用しない</span>
-    <span>(便の高速マスをクリックで変更 / Shift+クリックで「お任せ」に戻す・点線枠=お任せ判定)</span>
+    <span>(便のマス=便全体を一括変更 / 店舗内の「行き」「帰り」=区間ごとに変更(赤=高速・白=一般道) / Shift+クリックで「お任せ」に戻す・点線枠=お任せ判定)</span>
   </div>
 </header>
 
@@ -1257,7 +1262,7 @@ function toHubCourse(def) {
 }
 function exportTrips(c) {
   return c.trips.filter(t => t.items.length).map(t => {
-    const items = t.items.map(d => ({ ...d }));
+    const items = t.items.map(d => ({ ...d, highwayPrefBack: "auto" }));
     items[0].highwayPrefOut = t.hwyOut;
     items[items.length - 1].highwayPrefBack = t.hwyBack;
     return items;
@@ -1328,6 +1333,8 @@ function moveStore(from, toCi, toTi, targetObj) {
   const src = HUB.courses[from.ci];
   const item = src.trips[from.ti].items[from.di];
   if (targetObj === item) return;
+  const prevOf = new Map();
+  [src, HUB.courses[toCi]].forEach(c => c.trips.forEach(t => t.items.forEach((d, k) => prevOf.set(d, k ? t.items[k - 1] : null))));
   src.trips[from.ti].items.splice(from.di, 1);
   item.highwayPrefOut = "auto"; item.highwayPrefBack = "auto";
   const dst = HUB.courses[toCi];
@@ -1340,36 +1347,79 @@ function moveStore(from, toCi, toTi, targetObj) {
   if (pos < 0) pos = tt.items.length;
   tt.items.splice(pos, 0, item);          // 移動先に店舗があれば、その店舗は右へ1つずれる
   cleanupTrips(src);
+  [src, dst].forEach(c => c.trips.forEach(t => t.items.forEach((d, k) => {
+    // 先頭店舗の行きは便の設定(hwyOut)で管理。2店舗目以降は出発元が変わったらお任せに戻す
+    if (k === 0 || prevOf.get(d) !== t.items[k - 1]) d.highwayPrefOut = "auto";
+  })));
   markDirty(from.ci); markDirty(toCi);
   HUB.sel = null;
   document.body.classList.remove("moving");
   render(); saveWork();
 }
+// 区間番号 k: 0=センター→1店舗目、1〜n-1=店舗→次の店舗、n=最終店舗→帰り
+function getLegPref(t, k) {
+  if (k === 0) return t.hwyOut;
+  if (k === t.items.length) return t.hwyBack;
+  return t.items[k].highwayPrefOut || "auto";
+}
+function setLegPref(t, k, v) {
+  if (k === 0) t.hwyOut = v;
+  else if (k === t.items.length) t.hwyBack = v;
+  else t.items[k].highwayPrefOut = v;
+}
+// 区間の状態。お任せの時は最新の計算結果から判定
+function legState(c, ti, k) {
+  let idx = 0;
+  for (let j = 0; j < ti; j++) idx += c.trips[j].items.length + 1;
+  const seg = c.calc && c.calc.segInfo && c.calc.segInfo[idx + k];
+  const pref = getLegPref(c.trips[ti], k);
+  const auto = pref === "auto";
+  return { use: auto ? !!(seg && seg.useHwy) : pref === "use", auto, seg };
+}
+// 便のマス: 便全体を一括変更(行き=各店舗までの全区間、帰り=最終区間)
 function cycleHwy(ci, ti, reset) {
   const t = HUB.courses[ci].trips[ti];
-  if (reset) { t.hwyOut = "auto"; t.hwyBack = "auto"; }
+  const n = t.items.length;
+  if (reset) { for (let k = 0; k <= n; k++) setLegPref(t, k, "auto"); }
   else {
     const st = hwyState(HUB.courses[ci], ti);
     const next = { none: [true, false], out: [false, true], back: [true, true], both: [false, false] }[st.key];
-    t.hwyOut = next[0] ? "use" : "avoid";
-    t.hwyBack = next[1] ? "use" : "avoid";
+    for (let k = 0; k < n; k++) setLegPref(t, k, next[0] ? "use" : "avoid");
+    setLegPref(t, n, next[1] ? "use" : "avoid");
   }
   markDirty(ci); render(); saveWork();
 }
-// 高速マスの状態(色)。指定がお任せの時は最新の計算結果から判定
+// 区間ごとの切替
+function toggleLeg(ci, ti, k, reset) {
+  const c = HUB.courses[ci];
+  setLegPref(c.trips[ti], k, reset ? "auto" : (legState(c, ti, k).use ? "avoid" : "use"));
+  markDirty(ci); render(); saveWork();
+}
+// 便の高速マスの状態(色)
 function hwyState(c, ti) {
-  const t = c.trips[ti];
-  let idx = 0;
-  for (let k = 0; k < ti; k++) idx += c.trips[k].items.length + 1;
-  const segs = (c.calc && c.calc.segInfo) || [];
-  const derive = (pos) => !!(segs[pos] && segs[pos].useHwy);
-  const outAuto = t.hwyOut === "auto", backAuto = t.hwyBack === "auto";
-  const out = outAuto ? derive(idx) : t.hwyOut === "use";
-  const back = backAuto ? derive(idx + t.items.length) : t.hwyBack === "use";
+  const n = c.trips[ti].items.length;
+  const legs = Array.from({ length: n + 1 }, (_, k) => legState(c, ti, k));
+  const out = legs.slice(0, n).some(l => l.use);
+  const back = legs[n].use;
   const key = out && back ? "both" : (out ? "out" : (back ? "back" : "none"));
   const color = { both: "#ef4444", out: "#facc15", back: "#22c55e", none: "#ffffff" }[key];
   const label = { both: "往復", out: "行きのみ", back: "帰りのみ", none: "使用しない" }[key];
-  return { key, color, label, auto: outAuto || backAuto };
+  return { key, color, label, auto: legs.some(l => l.auto) };
+}
+// 区間の高速ボタン
+function legHtml(c, ci, ti, k) {
+  const t = c.trips[ti], n = t.items.length;
+  const isBack = k === n;
+  // 最終便の車庫直帰は高速指定の対象外
+  if (isBack && ti === c.trips.length - 1 && c.calc && !c.dirty && c.calc.endAtGarage) {
+    return `<div class="leg fixed" data-act="legfixed">帰り: 車庫へ直帰</div>`;
+  }
+  const st = legState(c, ti, k);
+  const from = k === 0 ? "センター" : t.items[k - 1].name;
+  const to = isBack ? "センター" : t.items[k].name;
+  const toll = st.use && st.seg && !c.dirty && st.seg.useHwy ? " ¥" + Math.round(st.seg.tollYen || 0).toLocaleString() : "";
+  return `<div class="leg ${st.auto ? "auto" : ""}" data-act="leg" data-ci="${ci}" data-ti="${ti}" data-k="${k}" title="${escapeHtml(from)} → ${escapeHtml(to)}">
+    <i style="background:${st.use ? "#ef4444" : "#fff"}"></i>${isBack ? "帰り" : "行き"} ${st.use ? "高速" + toll : "一般道"}</div>`;
 }
 
 function addCourse() {
@@ -1463,9 +1513,10 @@ function render() {
         const late = ev && ev.late;
         const arrLine = ev && !c.dirty ? `<div class="ln arr ${late ? "late" : ""}">到着 ${formatMinutesToHHMM(ev.arr)}${late ? " 遅+" + ev.lateDiff + "分" : ""}${ev.wait ? " 待" + ev.wait : ""}</div>` : `<div class="ln">到着 —</div>`;
         return `<div class="chip ${sel ? "sel" : ""} ${late && !c.dirty ? "late" : ""}" data-act="chip" data-ci="${ci}" data-ti="${ti}" data-di="${di}" title="${escapeHtml(d.name)}\n${escapeHtml(d.address)}">
+          ${legHtml(c, ci, ti, di)}
           <div class="nm">${escapeHtml(d.name)}</div>
           <div class="ln">荷 ${d.loadQty}${d.targetTime ? " ／ 指定 " + d.targetTime : ""}</div>
-          ${d.readyTime ? `<div class="ln">出来 ${d.readyTime}</div>` : ""}${arrLine}</div>`;
+          ${d.readyTime ? `<div class="ln">出来 ${d.readyTime}</div>` : ""}${arrLine}${di === t.items.length - 1 ? legHtml(c, ci, ti, t.items.length) : ""}</div>`;
       }).join("");
       return `<div class="trip" data-act="tripbody" data-ci="${ci}" data-ti="${ti}">
         <div class="thead"><span class="hwy ${hs.auto ? "auto" : ""}" style="background:${hs.color}" data-act="hwy" data-ci="${ci}" data-ti="${ti}" title="高速: ${hs.label}${hs.auto ? "(お任せ判定)" : ""}"></span>
@@ -1527,6 +1578,8 @@ document.addEventListener("click", e => {
   if (act === "recalc") { recalcOne(ci); return; }
   if (act === "delcourse") { deleteCourse(ci); return; }
   if (act === "hwy") { e.stopPropagation(); cycleHwy(ci, ti, e.shiftKey); return; }
+  if (act === "leg") { e.stopPropagation(); toggleLeg(ci, ti, +t.dataset.k, e.shiftKey); return; }
+  if (act === "legfixed") return;
   if (act === "chip") {
     if (!HUB.sel) { HUB.sel = { ci, ti, di }; HUB.active = ci; document.body.classList.add("moving"); render(); return; }
     const same = HUB.sel.ci === ci && HUB.sel.ti === ti && HUB.sel.di === di;

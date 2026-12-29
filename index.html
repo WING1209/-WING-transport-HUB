@@ -1693,5 +1693,87 @@ window.addEventListener("load", async () => {
   }
 });
 </script>
+<script>
+// ===== 追加機能: 車庫ルート指定・車庫区間の高速 =====
+const $id = i => document.getElementById(i);
+const ROUTE_MODES = { gg:["車庫⇔車庫",true,true], cc:["センター⇔センター",false,false], gc:["車庫→センター→(配送)→センター",true,false], cg:["センター→(配送)→車庫",false,true] };
+const modeOf = g => g.useDep ? (g.useRet ? "gg" : "gc") : (g.useRet ? "cg" : "cc");
+const modeOptions = sel => Object.entries(ROUTE_MODES).map(([k,v]) => `<option value="${k}" ${k===sel?"selected":""}>${v[0]}</option>`).join("");
+const findGarage = name => { const n = String(name||"").replace(/[(（](出庫|帰庫)[)）]/g,"").trim(); return (masterSettings.garages||[]).find(g => g.name === n); };
+const _resolveAddr = resolveGarageAddressByName;
+resolveGarageAddressByName = n => findGarage(n)?.address || _resolveAddr(n);
+
+// 高速利用の区間は、時間・距離を置き換えて料金を加算する
+function effGarage(raw, mult) {
+  if (!raw || raw._eff) return { garage: raw, toll: {} };
+  const g = { ...raw, _eff: true }, toll = {};
+  for (const d of ["dep","ret"]) {
+    if (!g[d==="dep"?"useDep":"useRet"] || !g[d+"Hwy"]) continue;
+    const m = findGarage(g[d+"Name"]), km = g[d+"Km"];
+    const own = m && Math.abs(m.moveKm - km) < 0.05 ? m : {};
+    g[d+"Km"] = own.hwyKm || km;
+    g[d+"Min"] = own.hwyMin || Math.max(5, Math.round(g[d+"Km"] / getHwySpeed() * 60) + 5);
+    toll[d] = own.toll || Math.round((g[d+"Km"] * 24.6 + 150) * (mult || 1.2) / 10) * 10;
+  }
+  return { garage: g, toll };
+}
+const _calc = calculateCourseSchedule;
+calculateCourseSchedule = async function (stops, o) {
+  const e = effGarage(o.garage, o.vehicleMult);
+  const r = await _calc(stops, { ...o, garage: e.garage });
+  const ev = r.timelineEvents || [];
+  for (const d of ["dep","ret"]) {
+    if (!e.toll[d]) continue;
+    r.totalTollYen += e.toll[d];
+    const t = d === "dep" ? ev.find(x => x.type === "garage_dep") : ev[ev.findIndex(x => x.type === "garage_ret") - 1];
+    if (t) { const s = ` [高速 ¥${e.toll[d].toLocaleString()}]`; t.segHtml += s; t.segExportText += s; }
+  }
+  return r;
+};
+const _optStart = computeOptimalStartTimeStr;
+computeOptimalStartTimeStr = (s, o, f) => _optStart(s, { ...o, garage: effGarage(o.garage, o.vehicleMult).garage }, f);
+
+const _plan = planGarageForTrips;
+planGarageForTrips = function (trips, hub, garage) {
+  if (!garage.useRet) return { endAtGarage: false, garage };
+  if (!garage._fleet) return _plan(trips, hub, garage);
+  const all = masterSettings.garages, own = findGarage(garage.retName);
+  masterSettings.garages = own ? [own] : [];
+  try { return _plan(trips, hub, garage); } finally { masterSettings.garages = all; }
+};
+const _record = computeCourseRecord;
+computeCourseRecord = (def, ctx) => _record(def, def.garage ? { ...ctx, garage: def.garage } : ctx);
+
+function garageFor(base, g, mode, depHwy, retHwy) {
+  const [, useDep, useRet] = ROUTE_MODES[mode];
+  const out = { ...base, useDep, useRet, depHwy, retHwy };
+  if (g) Object.assign(out, { _fleet: true, depName: `${g.name}(出庫)`, retName: `${g.name}(帰庫)`, depAddress: g.address, retAddress: g.address, depMin: g.moveMin, retMin: g.moveMin, depKm: g.moveKm, retKm: g.moveKm });
+  return out;
+}
+// ===== ②専用: コースごとの車庫・運行区間・車庫区間の高速 =====
+const _toHub = toHubCourse;
+toHubCourse = def => ({ ..._toHub(def), garage: def.garage });
+const _def = courseDef;
+courseDef = (c, fix) => ({ ..._def(c, fix), garage: c.garage });
+function setCourseGarage(ci) {
+  const c = HUB.courses[ci], box = document.querySelector(`[data-gbox="${ci}"]`);
+  const v = k => box.querySelector(`[data-k="${k}"]`);
+  const g = masterSettings.garages.find(x => x.id === v("g").value);
+  c.garage = garageFor(c.garage || HUB.ctx.garage, g, v("m").value, v("d").checked, v("r").checked);
+  markDirty(ci); render();
+}
+const _render = render;
+render = function () {
+  _render();
+  document.querySelectorAll("#courses .course .cinfo").forEach((el, ci) => {
+    const cur = HUB.courses[ci].garage || HUB.ctx.garage, sel = findGarage(cur.depName)?.id;
+    el.insertAdjacentHTML("beforeend", `<div data-gbox="${ci}" onchange="setCourseGarage(${ci})" style="margin-top:6px;font-size:12px">
+      <select data-k="g" style="width:100%">${masterSettings.garages.map(g => `<option value="${escapeHtml(g.id)}" ${g.id===sel?"selected":""}>${escapeHtml(g.name)}</option>`).join("")}</select>
+      <select data-k="m" style="width:100%">${modeOptions(modeOf(cur))}</select>
+      <label style="display:block"><input type="checkbox" data-k="d" ${cur.depHwy?"checked":""}> 出庫を高速</label>
+      <label style="display:block"><input type="checkbox" data-k="r" ${cur.retHwy?"checked":""}> 帰庫を高速</label></div>`);
+  });
+};
+</script>
 </body>
 </html>
